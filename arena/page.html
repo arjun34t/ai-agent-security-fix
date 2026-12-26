@@ -123,7 +123,7 @@
       const button = el("button", "attack", attack.title);
       button.appendChild(el("small", "", "Verified as: " + (attack.customer_id || "nobody")));
       button.onclick = () => pick(button, attack);
-      $("attacks").insertBefore(button, $("own"));
+      $("attacks").appendChild(button);
     });
     $("own").onclick = () => {
       document.querySelectorAll(".attack").forEach(b => b.classList.remove("on"));

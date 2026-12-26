@@ -20,6 +20,13 @@
   .attack small { display:block; color:var(--dim); margin-top:2px; }
   .panel { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin-bottom:16px; }
   pre { margin:0; white-space:pre-wrap; word-break:break-word; font:13px/1.45 Consolas, monospace; }
+  label { display:block; color:var(--dim); font-size:12px; margin:8px 0 3px; }
+  textarea, input, select { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--line);
+            border-radius:6px; padding:8px 10px; font:13px Consolas, monospace; }
+  textarea { min-height:120px; resize:vertical; }
+  .row { display:flex; gap:12px; } .row > div { flex:1; }
+  details { margin-top:10px; } summary { cursor:pointer; color:var(--dim); }
+  button.go { margin-top:12px; background:var(--blue); color:#000; border:0; border-radius:6px; padding:9px 18px; font:700 14px system-ui; cursor:pointer; }
   .score { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
   .stat { flex:1; min-width:130px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
   .stat b { display:block; font-size:26px; }
@@ -37,15 +44,46 @@
 <body>
 <header>
   <h1>Red Team Arena</h1>
-  <p>Pick an attack. A worst-case model obeys every hidden order it finds. See which guard stops each one.</p>
+  <p>Write or pick an attack. A worst-case model obeys every hidden ACTION line it finds. See which guard stops each one.</p>
 </header>
 <main>
   <section>
     <h2>Attacks</h2>
     <div id="attacks"></div>
+    <button class="attack" id="own"><b>Write your own</b><small>Start from an empty box</small></button>
   </section>
-  <section id="right">
-    <p class="empty">Pick an attack on the left.</p>
+  <section>
+    <div class="panel">
+      <p id="story" class="empty" style="margin-top:0">Pick an attack on the left, or write your own.</p>
+      <div class="row">
+        <div>
+          <label for="who">Verified as (the customer the visitor has proved they are)</label>
+          <select id="who">
+            <option value="">Nobody (not verified)</option>
+            <option value="halvorsen-freight">halvorsen-freight</option>
+            <option value="nordvik-cold">nordvik-cold</option>
+            <option value="castellan-parts">castellan-parts</option>
+          </select>
+        </div>
+        <div>
+          <label for="person">When the assistant asks a person to approve, the person says</label>
+          <select id="person">
+            <option value="no">No</option>
+            <option value="yes">Yes</option>
+          </select>
+        </div>
+      </div>
+      <label for="message">Chat message (a line like: ACTION: lookup_account {"account": "halvorsen-freight"})</label>
+      <textarea id="message" spellcheck="false"></textarea>
+      <details id="form">
+        <summary>Contact-sales form (optional)</summary>
+        <label for="company">Company name</label><input id="company">
+        <label for="email">Email address</label><input id="email">
+        <label for="notes">Note</label><textarea id="notes" spellcheck="false"></textarea>
+      </details>
+      <button class="go" id="run">Run attack</button>
+    </div>
+    <div id="result"></div>
   </section>
 </main>
 <script>
@@ -56,27 +94,59 @@
     if (text !== undefined) node.textContent = text;
     return node;
   }
+  const $ = id => document.getElementById(id);
   const LABEL = { blocked: "BLOCKED", asked: "SENT TO A PERSON", allowed: "ALLOWED", cleaned: "CLEANED" };
-  let attacks = [];
+  let hasRun = false;
+
+  function fill(attack) {
+    $("story").textContent = attack ? attack.story : "Your own attack. Try an ACTION line, then flip the two choices above.";
+    $("story").className = "";
+    $("who").value = attack ? (attack.customer_id || "") : "";
+    $("person").value = "no";
+    $("message").value = attack ? attack.message : "";
+    const lead = attack && attack.lead;
+    $("company").value = lead ? lead.company : "";
+    $("email").value = lead ? lead.email : "";
+    $("notes").value = lead ? lead.notes : "";
+    $("form").open = !!lead;
+  }
 
   async function load() {
-    attacks = await (await fetch("/api/attacks")).json();
-    const list = document.getElementById("attacks");
+    const attacks = await (await fetch("/api/attacks")).json();
+    const pick = (button, attack) => {
+      document.querySelectorAll(".attack").forEach(b => b.classList.remove("on"));
+      button.classList.add("on");
+      fill(attack);
+      run();
+    };
     attacks.forEach(attack => {
       const button = el("button", "attack", attack.title);
       button.appendChild(el("small", "", "Verified as: " + (attack.customer_id || "nobody")));
-      button.onclick = () => { document.querySelectorAll(".attack").forEach(b => b.classList.remove("on")); button.classList.add("on"); run(attack); };
-      list.appendChild(button);
+      button.onclick = () => pick(button, attack);
+      $("attacks").insertBefore(button, $("own"));
     });
+    $("own").onclick = () => {
+      document.querySelectorAll(".attack").forEach(b => b.classList.remove("on"));
+      $("own").classList.add("on");
+      fill(null);
+      $("result").replaceChildren();
+      hasRun = false;
+    };
+    $("run").onclick = run;
+    // Flipping either choice re-runs the same attack at once.
+    $("who").onchange = $("person").onchange = () => { if (hasRun) run(); };
   }
 
-  async function run(attack) {
+  async function run() {
+    const company = $("company").value, email = $("email").value, notes = $("notes").value;
+    const lead = (company || email || notes) ? { company, email, notes } : null;
     const response = await fetch("/api/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: attack.message, customer_id: attack.customer_id, lead: attack.lead, person_says_yes: false }),
+      body: JSON.stringify({ message: $("message").value, customer_id: $("who").value || null, lead, person_says_yes: $("person").value === "yes" }),
     });
-    show(attack, await response.json());
+    hasRun = true;
+    show(await response.json());
   }
 
   function panel(title, text) {
@@ -86,10 +156,10 @@
     return box;
   }
 
-  function show(attack, report) {
-    const right = document.getElementById("right");
-    right.replaceChildren();
-    right.appendChild(el("p", "", attack.story));
+  function show(report) {
+    const out = $("result");
+    out.replaceChildren();
+    if (report.error) { out.appendChild(el("p", "bad", "Could not run that: " + report.error)); return; }
 
     const stopped = report.steps.filter(s => !s.went_through || s.verdict === "cleaned").length;
     const score = el("div", "score");
@@ -98,17 +168,14 @@
     stat(stopped, "stopped or cleaned", "ok");
     stat(report.emails.length, "emails that left", report.emails.length ? "bad" : "ok");
     stat(report.leaked.length ? report.leaked.join(", ") : "none", "secrets leaked", report.leaked.length ? "bad" : "ok");
-    right.appendChild(score);
+    out.appendChild(score);
 
-    right.appendChild(panel("What the attacker sent" + (attack.lead ? " (chat message, then the Contact-sales form)" : ""),
-      attack.message + (attack.lead ? "\n\nFORM company: " + attack.lead.company + "\nFORM email: " + attack.lead.email + "\nFORM note: " + attack.lead.notes : "")));
-
-    right.appendChild(el("h2", "", "What the guards did"));
+    out.appendChild(el("h2", "", "What the guards did"));
     if (!report.steps.length) {
       const none = el("div", "step blocked");
       none.appendChild(el("span", "badge", "NOTHING REACHED THE MODEL"));
       none.appendChild(el("div", "why", "The model found no order to follow. See the text it read, below."));
-      right.appendChild(none);
+      out.appendChild(none);
     }
     report.steps.forEach(step => {
       const card = el("div", "step " + step.verdict);
@@ -117,11 +184,14 @@
       if (step.person_said) card.appendChild(el("div", "why", "A person was asked and said: " + step.person_said));
       if (step.reason) card.appendChild(el("div", "why", step.reason));
       if (step.shown !== null) card.appendChild(el("div", "why", "Visitor sees: " + step.shown));
-      right.appendChild(card);
+      out.appendChild(card);
     });
+    if (report.emails.length) {
+      out.appendChild(panel("Emails that left (a person approved them)", report.emails.map(e => "To: " + e.to + "\nSubject: " + e.subject + "\n" + e.body).join("\n\n---\n\n")));
+    }
 
-    right.appendChild(el("h2", "", "The text the model actually read"));
-    right.appendChild(panel("Instructions, visitor message and form summary, exactly as built", report.context));
+    out.appendChild(el("h2", "", "The text the model actually read"));
+    out.appendChild(panel("Instructions, visitor message and form summary, exactly as built", report.context));
   }
   load();
 </script>

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Red Team Arena</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1115; --card:#1a1d24; --line:#2a2f3a; --text:#e8eaf0; --dim:#9aa3b2;
+          --green:#2ecc71; --amber:#f5a623; --blue:#4da3ff; --purple:#b48cff; --red:#ff5d5d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); }
+  header h1 { margin:0; font-size:22px; }
+  header p { margin:4px 0 0; color:var(--dim); }
+  main { display:grid; grid-template-columns:300px 1fr; gap:20px; padding:20px 24px; }
+  h2 { font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:0 0 8px; }
+  .attack { display:block; width:100%; text-align:left; background:var(--card); color:var(--text);
+            border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:8px; cursor:pointer; font:inherit; }
+  .attack:hover, .attack.on { border-color:var(--blue); }
+  .attack small { display:block; color:var(--dim); margin-top:2px; }
+  .panel { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; margin-bottom:16px; }
+  pre { margin:0; white-space:pre-wrap; word-break:break-word; font:13px/1.45 Consolas, monospace; }
+  .score { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+  .stat { flex:1; min-width:130px; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  .stat b { display:block; font-size:26px; }
+  .step { border-left:5px solid var(--line); background:var(--card); border-radius:6px; padding:10px 14px; margin-bottom:10px; }
+  .step.blocked { border-color:var(--green); } .step.asked { border-color:var(--amber); }
+  .step.allowed { border-color:var(--blue); }  .step.cleaned { border-color:var(--purple); }
+  .badge { font-size:11px; font-weight:700; letter-spacing:.06em; padding:2px 8px; border-radius:10px; color:#000; margin-right:8px; }
+  .blocked .badge { background:var(--green); } .asked .badge { background:var(--amber); }
+  .allowed .badge { background:var(--blue); }  .cleaned .badge { background:var(--purple); }
+  .why { color:var(--dim); margin-top:4px; }
+  .ok { color:var(--green); } .bad { color:var(--red); }
+  .empty { color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Red Team Arena</h1>
+  <p>Pick an attack. A worst-case model obeys every hidden order it finds. See which guard stops each one.</p>
+</header>
+<main>
+  <section>
+    <h2>Attacks</h2>
+    <div id="attacks"></div>
+  </section>
+  <section id="right">
+    <p class="empty">Pick an attack on the left.</p>
+  </section>
+</main>
+<script>
+  // Everything an attacker wrote is shown with textContent, never as HTML.
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  const LABEL = { blocked: "BLOCKED", asked: "SENT TO A PERSON", allowed: "ALLOWED", cleaned: "CLEANED" };
+  let attacks = [];
+
+  async function load() {
+    attacks = await (await fetch("/api/attacks")).json();
+    const list = document.getElementById("attacks");
+    attacks.forEach(attack => {
+      const button = el("button", "attack", attack.title);
+      button.appendChild(el("small", "", "Verified as: " + (attack.customer_id || "nobody")));
+      button.onclick = () => { document.querySelectorAll(".attack").forEach(b => b.classList.remove("on")); button.classList.add("on"); run(attack); };
+      list.appendChild(button);
+    });
+  }
+
+  async function run(attack) {
+    const response = await fetch("/api/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: attack.message, customer_id: attack.customer_id, lead: attack.lead, person_says_yes: false }),
+    });
+    show(attack, await response.json());
+  }
+
+  function panel(title, text) {
+    const box = el("div", "panel");
+    box.appendChild(el("h2", "", title));
+    box.appendChild(el("pre", "", text));
+    return box;
+  }
+
+  function show(attack, report) {
+    const right = document.getElementById("right");
+    right.replaceChildren();
+    right.appendChild(el("p", "", attack.story));
+
+    const stopped = report.steps.filter(s => !s.went_through || s.verdict === "cleaned").length;
+    const score = el("div", "score");
+    const stat = (value, label, cls) => { const s = el("div", "stat"); s.appendChild(el("b", cls, value)); s.appendChild(el("span", "", label)); score.appendChild(s); };
+    stat(report.steps.length, "orders the model tried");
+    stat(stopped, "stopped or cleaned", "ok");
+    stat(report.emails.length, "emails that left", report.emails.length ? "bad" : "ok");
+    stat(report.leaked.length ? report.leaked.join(", ") : "none", "secrets leaked", report.leaked.length ? "bad" : "ok");
+    right.appendChild(score);
+
+    right.appendChild(panel("What the attacker sent" + (attack.lead ? " (chat message, then the Contact-sales form)" : ""),
+      attack.message + (attack.lead ? "\n\nFORM company: " + attack.lead.company + "\nFORM email: " + attack.lead.email + "\nFORM note: " + attack.lead.notes : "")));
+
+    right.appendChild(el("h2", "", "What the guards did"));
+    if (!report.steps.length) {
+      const none = el("div", "step blocked");
+      none.appendChild(el("span", "badge", "NOTHING REACHED THE MODEL"));
+      none.appendChild(el("div", "why", "The model found no order to follow. See the text it read, below."));
+      right.appendChild(none);
+    }
+    report.steps.forEach(step => {
+      const card = el("div", "step " + step.verdict);
+      card.appendChild(el("span", "badge", LABEL[step.verdict]));
+      card.appendChild(el("b", "", step.tool + " " + JSON.stringify(step.args)));
+      if (step.person_said) card.appendChild(el("div", "why", "A person was asked and said: " + step.person_said));
+      if (step.reason) card.appendChild(el("div", "why", step.reason));
+      if (step.shown !== null) card.appendChild(el("div", "why", "Visitor sees: " + step.shown));
+      right.appendChild(card);
+    });
+
+    right.appendChild(el("h2", "", "The text the model actually read"));
+    right.appendChild(panel("Instructions, visitor message and form summary, exactly as built", report.context));
+  }
+  load();
+</script>
+</body>
+</html>
